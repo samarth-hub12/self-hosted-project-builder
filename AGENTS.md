@@ -28,3 +28,6 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project decisions
+- **Self-hosted data:** Run the app on Node.js with SQLite stored on the user's own server; avoid managed databases and paid external APIs because the user requires shared data without ongoing service charges.

@@ -1,12 +1,14 @@
 {
-  "name": "tanstack_start_ts",
+  "name": "local-loop-marketplace",
   "private": true,
   "sideEffects": false,
   "type": "module",
   "scripts": {
-    "dev": "vite dev",
+    "dev": "node scripts/setup-db.mjs && vite dev",
     "build": "vite build",
     "build:dev": "vite build --mode development",
+    "start": "node .output/server/index.mjs",
+    "db:setup": "node scripts/setup-db.mjs",
     "preview": "vite preview",
     "lint": "eslint .",
     "format": "prettier --write .",

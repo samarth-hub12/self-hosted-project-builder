@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, redirect, useNavigate } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { ArrowLeft, ArrowRight, Check, Store, UserRound } from "lucide-react";
 import { toast } from "sonner";
@@ -8,9 +9,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { SiteHeader } from "@/components/site-header";
-import { getMarketplace, login, registerCustomer, registerVendor } from "@/lib/marketplace.functions";
+import { getCurrentUserFn, getMarketplace, login, registerCustomer, registerVendor } from "@/lib/marketplace.functions";
 
 export const Route = createFileRoute("/account")({
+  beforeLoad: async () => {
+    const user = await getCurrentUserFn();
+    if (user?.role === "admin") throw redirect({ to: "/admin" });
+    if (user?.role === "vendor") throw redirect({ to: "/vendor" });
+    if (user) throw redirect({ to: "/" });
+  },
   loader: () => getMarketplace(),
   head: () => ({ meta: [
     { title: "Sign in or join Local Loop" },
@@ -32,6 +39,7 @@ function AccountPage() {
   const customerFn = useServerFn(registerCustomer);
   const vendorFn = useServerFn(registerVendor);
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -49,6 +57,7 @@ function AccountPage() {
               description: value("description"), phone: value("phone"), whatsapp: value("whatsapp"),
               address: value("address"), locality: value("locality"), pincode: value("pincode"), openingHours: value("openingHours"),
             } });
+      queryClient.setQueryData(["current-user"], user);
       toast.success(view === "login" ? "You are signed in." : accountType === "vendor" ? "Your shop application is in review." : "Your account is ready.");
       if (user.role === "admin") await navigate({ to: "/admin" });
       else if (user.role === "vendor") await navigate({ to: "/vendor" });

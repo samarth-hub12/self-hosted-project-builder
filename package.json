@@ -9,6 +9,7 @@
     "build:dev": "vite build --mode development",
     "start": "node .output/server/index.mjs",
     "db:setup": "node scripts/setup-db.mjs",
+    "admin:create": "node scripts/create-admin.mjs",
     "preview": "vite preview",
     "lint": "eslint .",
     "format": "prettier --write .",

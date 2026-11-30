@@ -31,3 +31,4 @@ use the editor.
 
 ## Project decisions
 - **Self-hosted data:** Run the app on Node.js with SQLite stored on the user's own server; avoid managed databases and paid external APIs because the user requires shared data without ongoing service charges.
+- **Local backend boundary:** Keep database, authentication, and file operations in TanStack server functions and server-only modules so browser code never receives private credentials or local filesystem access.

@@ -33,6 +33,10 @@ npm start
 
 The database and uploaded product photos are stored under `~/.local/share/local-loop/` by default. Set `LOCAL_LOOP_DB_PATH` and `LOCAL_LOOP_UPLOAD_DIR` to choose other persistent locations, and back up both locations regularly.
 
+## Hosting requirement
+
+Local Loop uses native SQLite and your server's local filesystem. It requires a real Node.js server; the Lovable-hosted preview cannot run this backend. No managed database or paid API is configured. Use the self-hosted setup above to run the marketplace with persistent shared data.
+
 ## Marketplace behaviour
 
 - Customers can browse without an account and send enquiries to sellers.

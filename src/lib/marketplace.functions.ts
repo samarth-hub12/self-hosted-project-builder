@@ -40,9 +40,9 @@ export const registerCustomer = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => z.object({
     fullName: z.string().trim().min(2).max(100), ...accountFields,
   }).parse(input))
-  .handler(({ data }) => {
-    const user = createCustomerAccount(data);
-    createSession(user.id);
+  .handler(async ({ data }) => {
+    const user = await createCustomerAccount(data);
+    await createSession(user.id);
     return user;
   });
 
@@ -59,9 +59,9 @@ export const registerVendor = createServerFn({ method: "POST" })
     pincode: z.string().trim().min(3).max(16),
     openingHours: z.string().trim().max(300).default(""),
   }).parse(input))
-  .handler(({ data }) => {
-    const user = createVendorAccount(data);
-    createSession(user.id);
+  .handler(async ({ data }) => {
+    const user = await createVendorAccount(data);
+    await createSession(user.id);
     return user;
   });
 
@@ -69,8 +69,8 @@ export const login = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => z.object({ email: accountFields.email, password: z.string().min(1).max(200) }).parse(input))
   .handler(({ data }) => signIn(data.email, data.password));
 
-export const logout = createServerFn({ method: "POST" }).handler(() => {
-  destroySession();
+export const logout = createServerFn({ method: "POST" }).handler(async () => {
+  await destroySession();
   return { ok: true };
 });
 
@@ -101,7 +101,7 @@ export const saveVendorProfile = createServerFn({ method: "POST" })
     pincode: z.string().trim().min(3).max(16),
     openingHours: z.string().trim().max(300).default(""),
   }).parse(input))
-  .handler(({ data }) => { updateVendorProfile(data); return { ok: true }; });
+  .handler(async ({ data }) => { await updateVendorProfile(data); return { ok: true }; });
 
 const productSchema = z.object({
   name: z.string().trim().min(2).max(120),
@@ -121,15 +121,15 @@ export const editProduct = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => productSchema.extend({
     id: z.string().uuid(), availability: z.boolean(),
   }).parse(input))
-  .handler(({ data }) => { updateProduct(data); return { ok: true }; });
+  .handler(async ({ data }) => { await updateProduct(data); return { ok: true }; });
 
 export const removeProduct = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => z.object({ id: z.string().uuid() }).parse(input))
-  .handler(({ data }) => { archiveProduct(data.id); return { ok: true }; });
+  .handler(async ({ data }) => { await archiveProduct(data.id); return { ok: true }; });
 
 export const changeEnquiryStatus = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => z.object({ id: z.string().uuid(), status: z.enum(["new", "contacted", "accepted", "rejected", "completed", "cancelled"]) }).parse(input))
-  .handler(({ data }) => { updateEnquiryStatus(data.id, data.status); return { ok: true }; });
+  .handler(async ({ data }) => { await updateEnquiryStatus(data.id, data.status); return { ok: true }; });
 
 export const getAdminDashboard = createServerFn({ method: "GET" }).handler(() => getAdminDashboardData());
 
@@ -150,16 +150,16 @@ export const setVendorStatus = createServerFn({ method: "POST" })
     id: z.string().uuid(), status: z.enum(["pending", "approved", "rejected", "suspended"]),
     reason: z.string().trim().max(500).default(""),
   }).parse(input))
-  .handler(({ data }) => { updateVendorStatus(data.id, data.status, data.reason); return { ok: true }; });
+  .handler(async ({ data }) => { await updateVendorStatus(data.id, data.status, data.reason); return { ok: true }; });
 
 export const setProductModeration = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => z.object({ id: z.string().uuid(), status: z.enum(["draft", "published", "unavailable", "archived"]) }).parse(input))
-  .handler(({ data }) => { moderateProduct(data.id, data.status); return { ok: true }; });
+  .handler(async ({ data }) => { await moderateProduct(data.id, data.status); return { ok: true }; });
 
 export const createCategory = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => z.object({ name: z.string().trim().min(2).max(80), description: z.string().trim().max(300).default("") }).parse(input))
-  .handler(({ data }) => { addCategory(data.name, data.description); return { ok: true }; });
+  .handler(async ({ data }) => { await addCategory(data.name, data.description); return { ok: true }; });
 
 export const changeCategoryVisibility = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => z.object({ id: z.string().min(1), active: z.boolean() }).parse(input))
-  .handler(({ data }) => { setCategoryActive(data.id, data.active); return { ok: true }; });
+  .handler(async ({ data }) => { await setCategoryActive(data.id, data.active); return { ok: true }; });

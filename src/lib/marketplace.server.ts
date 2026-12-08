@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { getDatabase } from "./database.server";
+import { check, getDatabase } from "./database.server";
 import { getCurrentUser, insertAccount } from "./auth.server";
 import { assertValidPrice, canManageOwnedRecord, isLocalProductImageUrl, isPublicListing } from "./marketplace-rules";
 import type {
@@ -13,7 +13,7 @@ import type {
   VendorStatus,
 } from "./marketplace.types";
 
-type CategoryRow = { id: string; name: string; slug: string; description: string; active: number };
+type CategoryRow = { id: string; name: string; slug: string; description: string; active: boolean };
 type VendorRow = {
   id: string;
   businessName: string;
@@ -39,7 +39,7 @@ type ProductRow = {
   discountPricePaise: number | null;
   stockQuantity: number | null;
   imageUrl: string | null;
-  availability: number;
+  availability: boolean;
   status: string;
   categoryId: string;
   categoryName: string;
@@ -52,10 +52,6 @@ type ProductRow = {
   updatedAt: string;
   vendorStatus: VendorStatus;
 };
-
-function categoryFromRow(row: CategoryRow): Category {
-  return { ...row, active: row.active === 1 };
-}
 
 function vendorFromRow(row: VendorRow): PublicVendor {
   return row;
@@ -72,7 +68,7 @@ function productFromRow(row: ProductRow): PublicProduct | null {
     discountPrice: row.discountPricePaise === null ? null : row.discountPricePaise / 100,
     stockQuantity: row.stockQuantity,
     imageUrl: row.imageUrl,
-    availability: row.availability === 1 && row.status !== "unavailable",
+    availability: row.availability && row.status !== "unavailable",
     status: row.status,
     categoryId: row.categoryId,
     categoryName: row.categoryName,
@@ -86,43 +82,65 @@ function productFromRow(row: ProductRow): PublicProduct | null {
   };
 }
 
-const productSelect = `
-  SELECT products.id AS id, products.name AS name, products.slug AS slug,
-    products.description AS description, products.price_paise AS pricePaise,
-    products.discount_price_paise AS discountPricePaise, products.stock_quantity AS stockQuantity,
-    products.image_url AS imageUrl, products.availability AS availability, products.status AS status,
-    categories.id AS categoryId, categories.name AS categoryName,
-    vendors.id AS vendorId, vendors.business_name AS vendorName, vendors.slug AS vendorSlug,
-    vendors.locality AS locality, vendors.phone AS phone, vendors.whatsapp AS whatsapp,
-    vendors.status AS vendorStatus, products.updated_at AS updatedAt
-  FROM products
-  JOIN vendors ON vendors.id = products.vendor_id
-  JOIN categories ON categories.id = products.category_id
-`;
+const productColumns = "*, categories(id, name), vendors!inner(id, user_id, business_name, slug, locality, phone, whatsapp, status)";
+const vendorColumns = "*, categories(name), products(status)";
+const publicStatuses = ["published", "unavailable"];
 
-function getVendorRow(vendorId: string): VendorRow | undefined {
-  return getDatabase().prepare(`
-    SELECT vendors.id AS id, vendors.business_name AS businessName, vendors.slug AS slug,
-      vendors.description AS description, vendors.category_id AS categoryId,
-      categories.name AS categoryName, vendors.phone AS phone, vendors.whatsapp AS whatsapp,
-      vendors.address AS address, vendors.locality AS locality, vendors.pincode AS pincode,
-      vendors.opening_hours AS openingHours, vendors.status AS status,
-      (SELECT COUNT(*) FROM products WHERE products.vendor_id = vendors.id AND products.status != 'archived') AS productCount
-    FROM vendors JOIN categories ON categories.id = vendors.category_id
-    WHERE vendors.id = ?
-  `).get(vendorId) as VendorRow | undefined;
+function toProductRow(r: any): ProductRow {
+  return {
+    id: r.id, name: r.name, slug: r.slug, description: r.description,
+    pricePaise: r.price_paise, discountPricePaise: r.discount_price_paise,
+    stockQuantity: r.stock_quantity, imageUrl: r.image_url, availability: r.availability, status: r.status,
+    categoryId: r.categories.id, categoryName: r.categories.name,
+    vendorId: r.vendors.id, vendorName: r.vendors.business_name, vendorSlug: r.vendors.slug,
+    locality: r.vendors.locality, phone: r.vendors.phone, whatsapp: r.vendors.whatsapp,
+    vendorStatus: r.vendors.status, updatedAt: r.updated_at,
+  };
 }
 
-function currentVendor(): { user: SessionUser; vendorId: string } {
-  const user = getCurrentUser();
+function toVendorRow(r: any, countedStatuses = publicStatuses): VendorRow {
+  return {
+    id: r.id, businessName: r.business_name, slug: r.slug, description: r.description,
+    categoryId: r.category_id, categoryName: r.categories.name, phone: r.phone, whatsapp: r.whatsapp,
+    address: r.address, locality: r.locality, pincode: r.pincode, openingHours: r.opening_hours,
+    status: r.status,
+    productCount: r.products.filter((p: { status: string }) => countedStatuses.includes(p.status)).length,
+  };
+}
+
+const notArchived = ["draft", "published", "unavailable"];
+
+async function getVendorRow(vendorId: string): Promise<VendorRow | undefined> {
+  const row = check(await getDatabase().from("vendors").select(vendorColumns).eq("id", vendorId).maybeSingle());
+  return row ? toVendorRow(row, notArchived) : undefined;
+}
+
+async function getCategories(activeOnly: boolean): Promise<Category[]> {
+  let query = getDatabase().from("categories").select("id, name, slug, description, active").order("name");
+  if (activeOnly) query = query.eq("active", true);
+  return check(await query) as CategoryRow[];
+}
+
+async function assertActiveCategory(id: string, message: string): Promise<void> {
+  const category = check(await getDatabase().from("categories").select("id").eq("id", id).eq("active", true).maybeSingle());
+  if (!category) throw new Error(message);
+}
+
+async function getProductOwner(id: string): Promise<{ ownerId: string; status: string } | null> {
+  const row = check(await getDatabase().from("products").select("status, vendors(user_id)").eq("id", id).maybeSingle()) as any;
+  return row ? { ownerId: row.vendors.user_id, status: row.status } : null;
+}
+
+async function currentVendor(): Promise<{ user: SessionUser; vendorId: string }> {
+  const user = await getCurrentUser();
   if (!user || user.role !== "vendor" || !user.vendorId) {
     throw new Error("Sign in with a vendor account to continue.");
   }
   return { user, vendorId: user.vendorId };
 }
 
-function currentAdmin(): SessionUser {
-  const user = getCurrentUser();
+async function currentAdmin(): Promise<SessionUser> {
+  const user = await getCurrentUser();
   if (!user || user.role !== "admin") throw new Error("Administrator access is required.");
   return user;
 }
@@ -132,69 +150,49 @@ function toSlug(value: string): string {
   return slug.slice(0, 60) || "listing";
 }
 
-function insertAudit(adminId: string, action: string, entityType: string, entityId: string, details = ""): void {
-  getDatabase().prepare(`
-    INSERT INTO admin_audit (id, admin_id, action, entity_type, entity_id, details, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(randomUUID(), adminId, action, entityType, entityId, details, new Date().toISOString());
+async function insertAudit(adminId: string, action: string, entityType: string, entityId: string, details = ""): Promise<void> {
+  check(await getDatabase().from("admin_audit").insert({
+    id: randomUUID(), admin_id: adminId, action, entity_type: entityType, entity_id: entityId, details,
+  }));
 }
 
-export function getMarketplaceData(): MarketplaceData {
-  const db = getDatabase();
-  const categories = (db.prepare("SELECT id, name, slug, description, active FROM categories WHERE active = 1 ORDER BY name")
-    .all() as CategoryRow[]).map(categoryFromRow);
-  const vendors = (db.prepare(`
-    SELECT vendors.id AS id, vendors.business_name AS businessName, vendors.slug AS slug,
-      vendors.description AS description, vendors.category_id AS categoryId,
-      categories.name AS categoryName, vendors.phone AS phone, vendors.whatsapp AS whatsapp,
-      vendors.address AS address, vendors.locality AS locality, vendors.pincode AS pincode,
-      vendors.opening_hours AS openingHours, vendors.status AS status,
-      (SELECT COUNT(*) FROM products WHERE products.vendor_id = vendors.id AND products.status IN ('published', 'unavailable')) AS productCount
-    FROM vendors JOIN categories ON categories.id = vendors.category_id
-    WHERE vendors.status = 'approved'
-    ORDER BY vendors.business_name COLLATE NOCASE
-  `).all() as VendorRow[]).map(vendorFromRow);
-  const rows = db.prepare(`${productSelect}
-    WHERE vendors.status = 'approved' AND products.status IN ('published', 'unavailable')
-    ORDER BY products.updated_at DESC LIMIT 500
-  `).all() as ProductRow[];
-  const products = rows.map(productFromRow).filter((product): product is PublicProduct => product !== null);
-  return { categories, vendors, products };
+function toPublicProducts(rows: any[]): PublicProduct[] {
+  return rows.map((row) => productFromRow(toProductRow(row))).filter((product): product is PublicProduct => product !== null);
 }
 
-export function getStoreData(slug: string): StoreData | null {
+export async function getMarketplaceData(): Promise<MarketplaceData> {
   const db = getDatabase();
-  const row = db.prepare(`
-    SELECT vendors.id AS id, vendors.business_name AS businessName, vendors.slug AS slug,
-      vendors.description AS description, vendors.category_id AS categoryId,
-      categories.name AS categoryName, vendors.phone AS phone, vendors.whatsapp AS whatsapp,
-      vendors.address AS address, vendors.locality AS locality, vendors.pincode AS pincode,
-      vendors.opening_hours AS openingHours, vendors.status AS status,
-      (SELECT COUNT(*) FROM products WHERE products.vendor_id = vendors.id AND products.status IN ('published', 'unavailable')) AS productCount
-    FROM vendors JOIN categories ON categories.id = vendors.category_id
-    WHERE vendors.slug = ? AND vendors.status = 'approved'
-  `).get(slug) as VendorRow | undefined;
+  const categories = await getCategories(true);
+  const vendors = (check(await db.from("vendors").select(vendorColumns).eq("status", "approved").order("business_name")) as any[])
+    .map((row) => vendorFromRow(toVendorRow(row)));
+  const rows = check(await db.from("products").select(productColumns)
+    .eq("vendors.status", "approved").in("status", publicStatuses)
+    .order("updated_at", { ascending: false }).limit(500)) as any[];
+  return { categories, vendors, products: toPublicProducts(rows) };
+}
+
+export async function getStoreData(slug: string): Promise<StoreData | null> {
+  const db = getDatabase();
+  const row = check(await db.from("vendors").select(vendorColumns).eq("slug", slug).eq("status", "approved").maybeSingle());
   if (!row) return null;
-  const products = (db.prepare(`${productSelect}
-    WHERE vendors.id = ? AND products.status IN ('published', 'unavailable')
-    ORDER BY products.name COLLATE NOCASE
-  `).all(row.id) as ProductRow[]).map(productFromRow).filter((product): product is PublicProduct => product !== null);
-  return { vendor: vendorFromRow(row), products };
+  const vendor = toVendorRow(row);
+  const rows = check(await db.from("products").select(productColumns)
+    .eq("vendor_id", vendor.id).in("status", publicStatuses).order("name")) as any[];
+  return { vendor: vendorFromRow(vendor), products: toPublicProducts(rows) };
 }
 
-export function getProductData(id: string): PublicProduct | null {
-  const row = getDatabase().prepare(`${productSelect}
-    WHERE products.id = ? AND vendors.status = 'approved' AND products.status IN ('published', 'unavailable')
-  `).get(id) as ProductRow | undefined;
-  return row ? productFromRow(row) : null;
+export async function getProductData(id: string): Promise<PublicProduct | null> {
+  const row = check(await getDatabase().from("products").select(productColumns)
+    .eq("id", id).eq("vendors.status", "approved").in("status", publicStatuses).maybeSingle());
+  return row ? productFromRow(toProductRow(row)) : null;
 }
 
-export function createCustomerAccount(input: { fullName: string; email: string; password: string }): SessionUser {
-  const account = insertAccount(input.fullName, input.email, input.password, "customer");
+export async function createCustomerAccount(input: { fullName: string; email: string; password: string }): Promise<SessionUser> {
+  const account = await insertAccount(input.fullName, input.email, input.password, "customer");
   return { id: account.id, fullName: input.fullName.trim(), email: input.email.trim().toLowerCase(), role: "customer", vendorId: null, vendorStatus: null };
 }
 
-export function createVendorAccount(input: {
+export async function createVendorAccount(input: {
   ownerName: string;
   email: string;
   password: string;
@@ -207,39 +205,39 @@ export function createVendorAccount(input: {
   locality: string;
   pincode: string;
   openingHours: string;
-}): SessionUser {
+}): Promise<SessionUser> {
   const db = getDatabase();
-  const category = db.prepare("SELECT id FROM categories WHERE id = ? AND active = 1").get(input.categoryId);
-  if (!category) throw new Error("Choose an active business category.");
-  const account = db.transaction(() => {
-    const user = insertAccount(input.ownerName, input.email, input.password, "vendor");
-    const vendorId = randomUUID();
-    const now = new Date().toISOString();
-    const slug = `${toSlug(input.businessName)}-${vendorId.slice(0, 6)}`;
-    db.prepare(`
-      INSERT INTO vendors (id, user_id, business_name, slug, description, category_id, phone, whatsapp,
-        address, locality, pincode, opening_hours, status, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-    `).run(vendorId, user.id, input.businessName.trim(), slug, input.description.trim(), input.categoryId,
-      input.phone.trim(), input.whatsapp.trim(), input.address.trim(), input.locality.trim(), input.pincode.trim(),
-      input.openingHours.trim(), now, now);
-    return { ...user, vendorId };
-  })();
+  await assertActiveCategory(input.categoryId, "Choose an active business category.");
+  const account = await insertAccount(input.ownerName, input.email, input.password, "vendor");
+  const vendorId = randomUUID();
+  const now = new Date().toISOString();
+  const slug = `${toSlug(input.businessName)}-${vendorId.slice(0, 6)}`;
+  const { error } = await db.from("vendors").insert({
+    id: vendorId, user_id: account.id, business_name: input.businessName.trim(), slug,
+    description: input.description.trim(), category_id: input.categoryId, phone: input.phone.trim(),
+    whatsapp: input.whatsapp.trim(), address: input.address.trim(), locality: input.locality.trim(),
+    pincode: input.pincode.trim(), opening_hours: input.openingHours.trim(), status: "pending",
+    created_at: now, updated_at: now,
+  });
+  if (error) {
+    await db.from("users").delete().eq("id", account.id);
+    check({ data: null, error });
+  }
   return {
     id: account.id,
     fullName: input.ownerName.trim(),
     email: input.email.trim().toLowerCase(),
     role: "vendor",
-    vendorId: account.vendorId,
+    vendorId,
     vendorStatus: "pending",
   };
 }
 
-export function createProduct(input: {
+export async function createProduct(input: {
   name: string; description: string; categoryId: string; price: number;
   discountPrice: number | null; stockQuantity: number | null; imageUrl: string | null;
-}): PublicProduct {
-  const { vendorId } = currentVendor();
+}): Promise<PublicProduct> {
+  const { vendorId } = await currentVendor();
   assertValidPrice(input.price);
   if (input.discountPrice !== null) {
     assertValidPrice(input.discountPrice);
@@ -248,22 +246,20 @@ export function createProduct(input: {
   if (input.imageUrl !== null && !isLocalProductImageUrl(input.imageUrl)) throw new Error("Product photos must be uploaded to this server.");
   if (!Number.isInteger(input.stockQuantity) && input.stockQuantity !== null) throw new Error("Stock quantity must be a whole number.");
   if (input.stockQuantity !== null && input.stockQuantity < 0) throw new Error("Stock quantity cannot be negative.");
-  const db = getDatabase();
-  const category = db.prepare("SELECT id FROM categories WHERE id = ? AND active = 1").get(input.categoryId);
-  if (!category) throw new Error("Choose an active product category.");
-  const vendor = getVendorRow(vendorId);
+  await assertActiveCategory(input.categoryId, "Choose an active product category.");
+  const vendor = await getVendorRow(vendorId);
   if (!vendor) throw new Error("Your business profile could not be found.");
   const id = randomUUID();
   const now = new Date().toISOString();
   const slug = `${toSlug(input.name)}-${id.slice(0, 6)}`;
-  db.prepare(`
-    INSERT INTO products (id, vendor_id, category_id, name, slug, description, price_paise,
-      discount_price_paise, stock_quantity, image_url, availability, status, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'published', ?, ?)
-  `).run(id, vendorId, input.categoryId, input.name.trim(), slug, input.description.trim(),
-    Math.round(input.price * 100), input.discountPrice === null ? null : Math.round(input.discountPrice * 100),
-    input.stockQuantity, input.imageUrl, now, now);
-  return getProductData(id) ?? {
+  check(await getDatabase().from("products").insert({
+    id, vendor_id: vendorId, category_id: input.categoryId, name: input.name.trim(), slug,
+    description: input.description.trim(), price_paise: Math.round(input.price * 100),
+    discount_price_paise: input.discountPrice === null ? null : Math.round(input.discountPrice * 100),
+    stock_quantity: input.stockQuantity, image_url: input.imageUrl, availability: true,
+    status: "published", created_at: now, updated_at: now,
+  }));
+  return (await getProductData(id)) ?? {
     id, name: input.name.trim(), slug, description: input.description.trim(), price: input.price,
     discountPrice: input.discountPrice, stockQuantity: input.stockQuantity, imageUrl: input.imageUrl,
     availability: true, status: "published", categoryId: input.categoryId, categoryName: "",
@@ -272,165 +268,157 @@ export function createProduct(input: {
   };
 }
 
-export function updateProduct(input: {
+export async function updateProduct(input: {
   id: string; name: string; description: string; categoryId: string; price: number;
   discountPrice: number | null; stockQuantity: number | null; imageUrl: string | null; availability: boolean;
-}): void {
-  const user = getCurrentUser();
+}): Promise<void> {
+  const user = await getCurrentUser();
   if (!user || (user.role !== "vendor" && user.role !== "admin")) throw new Error("Vendor access is required.");
-  const db = getDatabase();
-  const product = db.prepare("SELECT id, vendor_id AS vendorId FROM products WHERE id = ? AND status != 'archived'").get(input.id) as { id: string; vendorId: string } | undefined;
-  if (!product || !canManageOwnedRecord(user.role, user.id, (db.prepare("SELECT user_id FROM vendors WHERE id = ?").get(product.vendorId) as { user_id: string } | undefined)?.user_id ?? "")) {
+  const product = await getProductOwner(input.id);
+  if (!product || product.status === "archived" || !canManageOwnedRecord(user.role, user.id, product.ownerId)) {
     throw new Error("You cannot edit this product.");
   }
   assertValidPrice(input.price);
   if (input.discountPrice !== null && (input.discountPrice < 0 || input.discountPrice > input.price)) throw new Error("Enter a valid discount price.");
   if (input.imageUrl !== null && !isLocalProductImageUrl(input.imageUrl)) throw new Error("Product photos must be uploaded to this server.");
   if (input.stockQuantity !== null && (!Number.isInteger(input.stockQuantity) || input.stockQuantity < 0)) throw new Error("Enter a valid stock quantity.");
-  const category = db.prepare("SELECT id FROM categories WHERE id = ? AND active = 1").get(input.categoryId);
-  if (!category) throw new Error("Choose an active product category.");
-  const now = new Date().toISOString();
-  db.prepare(`
-    UPDATE products SET name = ?, description = ?, category_id = ?, price_paise = ?,
-      discount_price_paise = ?, stock_quantity = ?, image_url = ?, availability = ?,
-      status = ?, updated_at = ? WHERE id = ?
-  `).run(input.name.trim(), input.description.trim(), input.categoryId, Math.round(input.price * 100),
-    input.discountPrice === null ? null : Math.round(input.discountPrice * 100), input.stockQuantity,
-    input.imageUrl, input.availability ? 1 : 0, input.availability ? "published" : "unavailable", now, input.id);
+  await assertActiveCategory(input.categoryId, "Choose an active product category.");
+  check(await getDatabase().from("products").update({
+    name: input.name.trim(), description: input.description.trim(), category_id: input.categoryId,
+    price_paise: Math.round(input.price * 100),
+    discount_price_paise: input.discountPrice === null ? null : Math.round(input.discountPrice * 100),
+    stock_quantity: input.stockQuantity, image_url: input.imageUrl, availability: input.availability,
+    status: input.availability ? "published" : "unavailable", updated_at: new Date().toISOString(),
+  }).eq("id", input.id));
 }
 
-export function archiveProduct(id: string): void {
-  const user = getCurrentUser();
+export async function archiveProduct(id: string): Promise<void> {
+  const user = await getCurrentUser();
   if (!user || (user.role !== "vendor" && user.role !== "admin")) throw new Error("Vendor access is required.");
-  const db = getDatabase();
-  const product = db.prepare("SELECT vendor_id AS vendorId FROM products WHERE id = ?").get(id) as { vendorId: string } | undefined;
-  const owner = product ? db.prepare("SELECT user_id FROM vendors WHERE id = ?").get(product.vendorId) as { user_id: string } | undefined : undefined;
-  if (!product || !owner || !canManageOwnedRecord(user.role, user.id, owner.user_id)) throw new Error("You cannot remove this product.");
-  db.prepare("UPDATE products SET status = 'archived', updated_at = ? WHERE id = ?").run(new Date().toISOString(), id);
+  const product = await getProductOwner(id);
+  if (!product || !canManageOwnedRecord(user.role, user.id, product.ownerId)) throw new Error("You cannot remove this product.");
+  check(await getDatabase().from("products").update({ status: "archived", updated_at: new Date().toISOString() }).eq("id", id));
 }
 
-export function updateVendorProfile(input: {
+export async function updateVendorProfile(input: {
   businessName: string; description: string; categoryId: string; phone: string; whatsapp: string;
   address: string; locality: string; pincode: string; openingHours: string;
-}): void {
-  const { vendorId } = currentVendor();
-  const db = getDatabase();
-  if (!db.prepare("SELECT id FROM categories WHERE id = ? AND active = 1").get(input.categoryId)) throw new Error("Choose an active business category.");
-  db.prepare(`
-    UPDATE vendors SET business_name = ?, description = ?, category_id = ?, phone = ?, whatsapp = ?,
-      address = ?, locality = ?, pincode = ?, opening_hours = ?, updated_at = ? WHERE id = ?
-  `).run(input.businessName.trim(), input.description.trim(), input.categoryId, input.phone.trim(),
-    input.whatsapp.trim(), input.address.trim(), input.locality.trim(), input.pincode.trim(),
-    input.openingHours.trim(), new Date().toISOString(), vendorId);
+}): Promise<void> {
+  const { vendorId } = await currentVendor();
+  await assertActiveCategory(input.categoryId, "Choose an active business category.");
+  check(await getDatabase().from("vendors").update({
+    business_name: input.businessName.trim(), description: input.description.trim(), category_id: input.categoryId,
+    phone: input.phone.trim(), whatsapp: input.whatsapp.trim(), address: input.address.trim(),
+    locality: input.locality.trim(), pincode: input.pincode.trim(), opening_hours: input.openingHours.trim(),
+    updated_at: new Date().toISOString(),
+  }).eq("id", vendorId));
 }
 
-export function createEnquiry(input: {
+export async function createEnquiry(input: {
   productId: string | null; vendorId: string | null; customerName: string; customerPhone: string;
   customerEmail: string; quantity: number; message: string; fulfilmentType: string;
-}): { id: string } {
+}): Promise<{ id: string }> {
   const db = getDatabase();
-  let productId = input.productId;
+  const productId = input.productId;
   let vendorId = input.vendorId;
   if (productId) {
-    const product = db.prepare(`${productSelect}
-      WHERE products.id = ? AND vendors.status = 'approved' AND products.status = 'published' AND products.availability = 1
-    `).get(productId) as ProductRow | undefined;
-    if (!product || !productFromRow(product)) throw new Error("This product is no longer available for enquiries.");
+    const product = await getProductData(productId);
+    if (!product || product.status !== "published" || !product.availability) {
+      throw new Error("This product is no longer available for enquiries.");
+    }
     vendorId = product.vendorId;
   }
-  if (!vendorId || !db.prepare("SELECT id FROM vendors WHERE id = ? AND status = 'approved'").get(vendorId)) {
-    throw new Error("This shop is not currently accepting enquiries.");
-  }
-  const recent = db.prepare(`
-    SELECT COUNT(*) AS count FROM enquiries
-    WHERE customer_phone = ? AND created_at >= ?
-  `).get(input.customerPhone.trim(), new Date(Date.now() - 60 * 60 * 1000).toISOString()) as { count: number };
-  if (recent.count >= 10) throw new Error("Too many enquiries from this phone number. Try again later.");
-  const user = getCurrentUser();
+  const shop = vendorId
+    ? check(await db.from("vendors").select("id").eq("id", vendorId).eq("status", "approved").maybeSingle())
+    : null;
+  if (!shop) throw new Error("This shop is not currently accepting enquiries.");
+  const user = await getCurrentUser();
+  const { count, error } = await db.from("enquiries").select("id", { count: "exact", head: true })
+    .eq("customer_phone", input.customerPhone.trim())
+    .gte("created_at", new Date(Date.now() - 60 * 60 * 1000).toISOString());
+  check({ data: null, error });
+  if ((count ?? 0) >= 10) throw new Error("Too many enquiries from this phone number. Try again later.");
   const id = randomUUID();
   const now = new Date().toISOString();
-  db.prepare(`
-    INSERT INTO enquiries (id, customer_id, vendor_id, product_id, customer_name, customer_phone,
-      customer_email, quantity, message, fulfilment_type, status, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)
-  `).run(id, user?.role === "customer" ? user.id : null, vendorId, productId,
-    input.customerName.trim(), input.customerPhone.trim(), input.customerEmail.trim(), input.quantity,
-    input.message.trim(), input.fulfilmentType, now, now);
+  check(await db.from("enquiries").insert({
+    id, customer_id: user?.role === "customer" ? user.id : null, vendor_id: vendorId, product_id: productId,
+    customer_name: input.customerName.trim(), customer_phone: input.customerPhone.trim(),
+    customer_email: input.customerEmail.trim(), quantity: input.quantity, message: input.message.trim(),
+    fulfilment_type: input.fulfilmentType, status: "new", created_at: now, updated_at: now,
+  }));
   return { id };
 }
 
-export function getVendorDashboardData(): VendorDashboardData {
-  const { user, vendorId } = currentVendor();
+export async function getVendorDashboardData(): Promise<VendorDashboardData> {
+  const { user, vendorId } = await currentVendor();
   const db = getDatabase();
-  const vendorRow = getVendorRow(vendorId);
-  const products = (db.prepare(`${productSelect.replace("FROM products", "FROM products")}
-    WHERE products.vendor_id = ? AND products.status != 'archived' ORDER BY products.updated_at DESC
-  `).all(vendorId) as ProductRow[]).map((row) => {
+  const vendorRow = await getVendorRow(vendorId);
+  const rows = check(await db.from("products").select(productColumns)
+    .eq("vendor_id", vendorId).neq("status", "archived").order("updated_at", { ascending: false })) as any[];
+  const products = rows.map(toProductRow).map((row) => {
     const visible = productFromRow(row);
     if (visible) return visible;
     return {
       id: row.id, name: row.name, slug: row.slug, description: row.description,
       price: row.pricePaise / 100, discountPrice: row.discountPricePaise === null ? null : row.discountPricePaise / 100,
-      stockQuantity: row.stockQuantity, imageUrl: row.imageUrl, availability: row.availability === 1,
+      stockQuantity: row.stockQuantity, imageUrl: row.imageUrl, availability: row.availability,
       status: row.status, categoryId: row.categoryId, categoryName: row.categoryName,
       vendorId: row.vendorId, vendorName: row.vendorName, vendorSlug: row.vendorSlug,
       locality: row.locality, phone: row.phone, whatsapp: row.whatsapp, updatedAt: row.updatedAt,
     };
   });
-  const enquiries = db.prepare(`
-    SELECT enquiries.id AS id, enquiries.customer_name AS customerName,
-      enquiries.customer_phone AS customerPhone, enquiries.customer_email AS customerEmail,
-      COALESCE(products.name, 'Store enquiry') AS productName, enquiries.quantity AS quantity,
-      enquiries.message AS message, enquiries.status AS status, enquiries.created_at AS createdAt
-    FROM enquiries LEFT JOIN products ON products.id = enquiries.product_id
-    WHERE enquiries.vendor_id = ? ORDER BY enquiries.created_at DESC LIMIT 200
-  `).all(vendorId) as VendorDashboardData["enquiries"];
-  const categories = (db.prepare("SELECT id, name, slug, description, active FROM categories WHERE active = 1 ORDER BY name")
-    .all() as CategoryRow[]).map(categoryFromRow);
+  const enquiries = (check(await db.from("enquiries").select("*, products(name)")
+    .eq("vendor_id", vendorId).order("created_at", { ascending: false }).limit(200)) as any[]).map((e) => ({
+      id: e.id, customerName: e.customer_name, customerPhone: e.customer_phone, customerEmail: e.customer_email,
+      productName: e.products?.name ?? "Store enquiry", quantity: e.quantity, message: e.message,
+      status: e.status, createdAt: e.created_at,
+    })) as VendorDashboardData["enquiries"];
+  const categories = await getCategories(true);
   return { user, vendor: vendorRow ? vendorFromRow(vendorRow) : null, products, enquiries, categories };
 }
 
-export function updateEnquiryStatus(id: string, status: string): void {
-  const user = getCurrentUser();
+export async function updateEnquiryStatus(id: string, status: string): Promise<void> {
+  const user = await getCurrentUser();
   if (!user || (user.role !== "vendor" && user.role !== "admin")) throw new Error("Vendor access is required.");
   const db = getDatabase();
-  const enquiry = db.prepare(`
-    SELECT enquiries.id AS id, vendors.user_id AS ownerId
-    FROM enquiries JOIN vendors ON vendors.id = enquiries.vendor_id WHERE enquiries.id = ?
-  `).get(id) as { id: string; ownerId: string } | undefined;
-  if (!enquiry || !canManageOwnedRecord(user.role, user.id, enquiry.ownerId)) throw new Error("You cannot update this enquiry.");
+  const enquiry = check(await db.from("enquiries").select("id, vendors(user_id)").eq("id", id).maybeSingle()) as any;
+  if (!enquiry || !canManageOwnedRecord(user.role, user.id, enquiry.vendors.user_id)) throw new Error("You cannot update this enquiry.");
   if (!["new", "contacted", "accepted", "rejected", "completed", "cancelled"].includes(status)) throw new Error("Choose a valid enquiry status.");
-  db.prepare("UPDATE enquiries SET status = ?, updated_at = ? WHERE id = ?").run(status, new Date().toISOString(), id);
+  check(await db.from("enquiries").update({ status, updated_at: new Date().toISOString() }).eq("id", id));
 }
 
-export function getAdminDashboardData() {
-  const admin = currentAdmin();
+async function countRows(table: string, statuses?: string[]): Promise<number> {
+  let query = getDatabase().from(table).select("id", { count: "exact", head: true });
+  if (statuses) query = query.in("status", statuses);
+  const { count, error } = await query;
+  check({ data: null, error });
+  return count ?? 0;
+}
+
+export async function getAdminDashboardData() {
+  const admin = await currentAdmin();
   const db = getDatabase();
-  const counts = db.prepare(`
-    SELECT (SELECT COUNT(*) FROM vendors) AS vendors,
-      (SELECT COUNT(*) FROM vendors WHERE status = 'approved') AS approvedVendors,
-      (SELECT COUNT(*) FROM vendors WHERE status = 'pending') AS pendingVendors,
-      (SELECT COUNT(*) FROM products WHERE status IN ('published', 'unavailable')) AS products,
-      (SELECT COUNT(*) FROM enquiries) AS enquiries
-  `).get() as { vendors: number; approvedVendors: number; pendingVendors: number; products: number; enquiries: number };
-  const vendors = db.prepare(`
-    SELECT vendors.id AS id, vendors.business_name AS businessName, vendors.slug AS slug,
-      vendors.description AS description, vendors.category_id AS categoryId,
-      categories.name AS categoryName, vendors.phone AS phone, vendors.whatsapp AS whatsapp,
-      vendors.address AS address, vendors.locality AS locality, vendors.pincode AS pincode,
-      vendors.opening_hours AS openingHours, vendors.status AS status,
-      (SELECT COUNT(*) FROM products WHERE products.vendor_id = vendors.id AND products.status != 'archived') AS productCount,
-      users.full_name AS ownerName, users.email AS ownerEmail, vendors.rejection_reason AS rejectionReason
-    FROM vendors JOIN categories ON categories.id = vendors.category_id
-    JOIN users ON users.id = vendors.user_id ORDER BY vendors.created_at DESC
-  `).all() as Array<VendorRow & { ownerName: string; ownerEmail: string; rejectionReason: string }>;
-  const products = db.prepare(`${productSelect}
-    WHERE products.status != 'archived' ORDER BY products.updated_at DESC LIMIT 300
-  `).all() as ProductRow[];
-  const categories = (db.prepare("SELECT id, name, slug, description, active FROM categories ORDER BY name")
-    .all() as CategoryRow[]).map(categoryFromRow);
-  const audit = db.prepare("SELECT action, entity_type AS entityType, entity_id AS entityId, details, created_at AS createdAt FROM admin_audit ORDER BY created_at DESC LIMIT 40")
-    .all() as Array<{ action: string; entityType: string; entityId: string; details: string; createdAt: string }>;
+  const counts = {
+    vendors: await countRows("vendors"),
+    approvedVendors: await countRows("vendors", ["approved"]),
+    pendingVendors: await countRows("vendors", ["pending"]),
+    products: await countRows("products", publicStatuses),
+    enquiries: await countRows("enquiries"),
+  };
+  const vendors = (check(await db.from("vendors").select("*, categories(name), products(status), users(full_name, email)")
+    .order("created_at", { ascending: false })) as any[]).map((row) => ({
+      ...toVendorRow(row, notArchived),
+      ownerName: row.users.full_name as string, ownerEmail: row.users.email as string,
+      rejectionReason: row.rejection_reason as string,
+    }));
+  const products = (check(await db.from("products").select(productColumns)
+    .neq("status", "archived").order("updated_at", { ascending: false }).limit(300)) as any[]).map(toProductRow);
+  const categories = await getCategories(false);
+  const audit = (check(await db.from("admin_audit").select("*").order("created_at", { ascending: false }).limit(40)) as any[])
+    .map((a) => ({
+      action: a.action as string, entityType: a.entity_type as string, entityId: a.entity_id as string,
+      details: a.details as string, createdAt: a.created_at as string,
+    }));
   return {
     counts,
     vendors,
@@ -444,37 +432,37 @@ export function getAdminDashboardData() {
   };
 }
 
-export function updateVendorStatus(id: string, status: VendorStatus, reason: string): void {
-  const admin = currentAdmin();
+export async function updateVendorStatus(id: string, status: VendorStatus, reason: string): Promise<void> {
+  const admin = await currentAdmin();
   if (!["pending", "approved", "rejected", "suspended"].includes(status)) throw new Error("Choose a valid vendor status.");
-  const db = getDatabase();
-  const result = db.prepare("UPDATE vendors SET status = ?, rejection_reason = ?, updated_at = ? WHERE id = ?")
-    .run(status, status === "rejected" ? reason.trim() : "", new Date().toISOString(), id);
-  if (result.changes === 0) throw new Error("That business could not be found.");
-  insertAudit(admin.id, `vendor_${status}`, "vendor", id, reason.trim());
+  const changed = check(await getDatabase().from("vendors").update({
+    status, rejection_reason: status === "rejected" ? reason.trim() : "", updated_at: new Date().toISOString(),
+  }).eq("id", id).select("id"));
+  if (!changed?.length) throw new Error("That business could not be found.");
+  await insertAudit(admin.id, `vendor_${status}`, "vendor", id, reason.trim());
 }
 
-export function moderateProduct(id: string, status: string): void {
-  const admin = currentAdmin();
+export async function moderateProduct(id: string, status: string): Promise<void> {
+  const admin = await currentAdmin();
   if (!["draft", "published", "unavailable", "archived"].includes(status)) throw new Error("Choose a valid listing status.");
-  const result = getDatabase().prepare("UPDATE products SET status = ?, availability = ?, updated_at = ? WHERE id = ?")
-    .run(status, status === "unavailable" ? 0 : 1, new Date().toISOString(), id);
-  if (result.changes === 0) throw new Error("That product could not be found.");
-  insertAudit(admin.id, `product_${status}`, "product", id);
+  const changed = check(await getDatabase().from("products").update({
+    status, availability: status !== "unavailable", updated_at: new Date().toISOString(),
+  }).eq("id", id).select("id"));
+  if (!changed?.length) throw new Error("That product could not be found.");
+  await insertAudit(admin.id, `product_${status}`, "product", id);
 }
 
-export function addCategory(name: string, description: string): void {
-  const admin = currentAdmin();
+export async function addCategory(name: string, description: string): Promise<void> {
+  const admin = await currentAdmin();
   const id = randomUUID();
   const slug = `${toSlug(name)}-${id.slice(0, 5)}`;
-  getDatabase().prepare("INSERT INTO categories (id, name, slug, description, active, created_at) VALUES (?, ?, ?, ?, 1, ?)")
-    .run(id, name.trim(), slug, description.trim(), new Date().toISOString());
-  insertAudit(admin.id, "category_created", "category", id, name.trim());
+  check(await getDatabase().from("categories").insert({ id, name: name.trim(), slug, description: description.trim(), active: true }));
+  await insertAudit(admin.id, "category_created", "category", id, name.trim());
 }
 
-export function setCategoryActive(id: string, active: boolean): void {
-  const admin = currentAdmin();
-  const result = getDatabase().prepare("UPDATE categories SET active = ? WHERE id = ?").run(active ? 1 : 0, id);
-  if (result.changes === 0) throw new Error("That category could not be found.");
-  insertAudit(admin.id, active ? "category_activated" : "category_hidden", "category", id);
+export async function setCategoryActive(id: string, active: boolean): Promise<void> {
+  const admin = await currentAdmin();
+  const changed = check(await getDatabase().from("categories").update({ active }).eq("id", id).select("id"));
+  if (!changed?.length) throw new Error("That category could not be found.");
+  await insertAudit(admin.id, active ? "category_activated" : "category_hidden", "category", id);
 }

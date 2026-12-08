@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useRouter, type ErrorComponentProps } from "@tanstack/react-router";
 import { queryOptions, useSuspenseQuery } from "@tanstack/react-query";
 import { ArrowRight, BookOpen, Boxes, MapPin, Search, ShoppingBasket, Sparkles, Store, Tag } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,7 @@ const marketplaceQuery = queryOptions({
 
 export const Route = createFileRoute("/")({
   loader: ({ context }) => context.queryClient.ensureQueryData(marketplaceQuery),
+  errorComponent: MarketplaceLoadError,
   head: () => ({
     meta: [
       { title: "Local Loop — Shop Nearby" },
@@ -28,6 +29,42 @@ export const Route = createFileRoute("/")({
   }),
   component: MarketplaceHome,
 });
+
+function MarketplaceLoadError({ error, reset }: ErrorComponentProps) {
+  const router = useRouter();
+  const needsOwnServer = error instanceof Error && error.message.includes("__dirname is not defined");
+
+  return (
+    <main className="flex min-h-screen items-center justify-center bg-background px-5 py-12">
+      <section className="w-full max-w-xl border-t-2 border-primary pt-7">
+        <p className="text-sm font-semibold uppercase text-primary">Local Loop</p>
+        <h1 className="marketplace-title mt-3 text-3xl font-semibold text-foreground">
+          {needsOwnServer ? "Your marketplace needs its own server" : "The marketplace couldn’t load"}
+        </h1>
+        <p className="mt-3 text-base leading-7 text-muted-foreground">
+          {needsOwnServer
+            ? "This hosted preview cannot access the database stored on your own server. Run Local Loop on your Node.js server to browse shops, sign in, and manage listings."
+            : "The marketplace data could not be loaded. Check that your Local Loop server is running, then try again."}
+        </p>
+        {needsOwnServer && (
+          <p className="mt-3 text-sm text-muted-foreground">
+            Setup instructions are in the project README under “Run on your server.”
+          </p>
+        )}
+        <Button
+          className="mt-6"
+          variant="outline"
+          onClick={() => {
+            router.invalidate();
+            reset();
+          }}
+        >
+          Try again
+        </Button>
+      </section>
+    </main>
+  );
+}
 
 function MarketplaceHome() {
   const { data } = useSuspenseQuery(marketplaceQuery);

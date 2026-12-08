@@ -32,21 +32,29 @@ export const Route = createFileRoute("/")({
 
 function MarketplaceLoadError({ error, reset }: ErrorComponentProps) {
   const router = useRouter();
-  const needsOwnServer = error instanceof Error && error.message.includes("__dirname is not defined");
+  const errorMessage = error instanceof Error ? error.message : "";
+  const needsOwnServer = errorMessage.includes("__dirname is not defined");
+  const needsDatabaseSetup = errorMessage.includes("no such table:");
 
   return (
     <main className="flex min-h-screen items-center justify-center bg-background px-5 py-12">
       <section className="w-full max-w-xl border-t-2 border-primary pt-7">
         <p className="text-sm font-semibold uppercase text-primary">Local Loop</p>
         <h1 className="marketplace-title mt-3 text-3xl font-semibold text-foreground">
-          {needsOwnServer ? "Your marketplace needs its own server" : "The marketplace couldn’t load"}
+          {needsOwnServer
+            ? "Your marketplace needs its own server"
+            : needsDatabaseSetup
+              ? "Your marketplace database needs setup"
+              : "The marketplace couldn’t load"}
         </h1>
         <p className="mt-3 text-base leading-7 text-muted-foreground">
           {needsOwnServer
             ? "This hosted preview cannot access the database stored on your own server. Run Local Loop on your Node.js server to browse shops, sign in, and manage listings."
-            : "The marketplace data could not be loaded. Check that your Local Loop server is running, then try again."}
+            : needsDatabaseSetup
+              ? "The marketplace tables are missing. On your own server, run npm run db:setup in the project folder, then restart Local Loop. The hosted preview cannot access this self-hosted database, so use your own Node.js server for the full marketplace."
+              : "The marketplace data could not be loaded. Check that your Local Loop server is running, then try again."}
         </p>
-        {needsOwnServer && (
+        {(needsOwnServer || needsDatabaseSetup) && (
           <p className="mt-3 text-sm text-muted-foreground">
             Setup instructions are in the project README under “Run on your server.”
           </p>

@@ -31,6 +31,8 @@ npm run build
 npm start
 ```
 
+`npm start`, `npm run preview`, and `npm run admin:create` also prepare the database and starter categories before running. The setup is safe to repeat; `npm run db:setup` remains available when you want to prepare the database separately.
+
 The database and uploaded product photos are stored under `~/.local/share/local-loop/` by default. Set `LOCAL_LOOP_DB_PATH` and `LOCAL_LOOP_UPLOAD_DIR` to choose other persistent locations, and back up both locations regularly.
 
 ## Hosting requirement

@@ -76,10 +76,11 @@ function MarketplaceLoadError({ error, reset }: ErrorComponentProps) {
 
 function MarketplaceHome() {
   const { data } = useSuspenseQuery(marketplaceQuery);
+  const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("all");
+  const [localityInput, setLocalityInput] = useState("");
   const [locality, setLocality] = useState("");
-  const [availableOnly, setAvailableOnly] = useState(false);
   const allProducts = data.products;
   const visibleProducts = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -88,10 +89,9 @@ function MarketplaceHome() {
       const matchesText = !term || [product.name, product.description, product.vendorName, product.categoryName, product.locality]
         .some((value) => value.toLowerCase().includes(term));
       return matchesText && (category === "all" || product.categoryId === category)
-        && (!place || product.locality.toLowerCase().includes(place))
-        && (!availableOnly || product.availability);
+        && (!place || product.locality.toLowerCase().includes(place));
     });
-  }, [allProducts, category, locality, search, availableOnly]);
+  }, [allProducts, category, locality, search]);
 
   return (
     <div className="min-h-screen bg-background">
@@ -111,17 +111,20 @@ function MarketplaceHome() {
             <div className="relative min-w-0 border-l-2 border-primary/30 pl-6 sm:pl-8">
               <div className="mb-5 flex items-center gap-2 text-xs font-bold uppercase text-muted-foreground"><MapPin className="size-4 text-primary" aria-hidden="true" /> Search local listings</div>
               <label className="sr-only" htmlFor="market-search">Product, shop, or category</label>
-              <div className="relative">
-                <Search className="absolute left-4 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-                <Input id="market-search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Try ‘notebooks’ or a shop name" className="h-14 border-0 bg-card pl-12 text-base shadow-sm" />
-              </div>
-              <div className="mt-3 grid gap-3 sm:grid-cols-[1fr_auto]">
-                <label className="relative block">
+              <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); setSearch(searchInput); }}>
+                <div className="relative min-w-0 flex-1">
+                  <Search className="absolute left-4 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                  <Input id="market-search" value={searchInput} onChange={(event) => setSearchInput(event.target.value)} placeholder="Try ‘notebooks’ or a shop name" className="h-14 border-0 bg-card pl-12 text-base shadow-sm" />
+                </div>
+                <Button type="submit" className="h-14 shrink-0"><Search aria-hidden="true" /><span>Search</span></Button>
+              </form>
+              <form className="mt-3 flex gap-3" onSubmit={(event) => { event.preventDefault(); setLocality(localityInput); }}>
+                <label className="relative block min-w-0 flex-1">
                   <MapPin className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-                  <Input value={locality} onChange={(event) => setLocality(event.target.value)} placeholder="Area or locality" className="h-11 bg-card pl-9" aria-label="Filter by locality" />
+                  <Input value={localityInput} onChange={(event) => setLocalityInput(event.target.value)} placeholder="Area or locality" className="h-11 bg-card pl-9" aria-label="Filter by locality" />
                 </label>
-                <Button type="button" variant={availableOnly ? "default" : "outline"} className="h-11" onClick={() => setAvailableOnly((value) => !value)} aria-pressed={availableOnly}>In stock</Button>
-              </div>
+                <Button type="submit" variant="outline" className="h-11 shrink-0"><MapPin aria-hidden="true" /><span>Apply area</span></Button>
+              </form>
             </div>
           </div>
         </section>
@@ -159,7 +162,7 @@ function MarketplaceHome() {
               <span className="mx-auto mb-4 flex size-12 items-center justify-center rounded-full bg-secondary text-primary"><ShoppingBasket aria-hidden="true" /></span>
               <h3 className="marketplace-title text-xl font-semibold text-foreground">{allProducts.length === 0 ? "Your local shelves are waiting" : "No matching products"}</h3>
               <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-muted-foreground">{allProducts.length === 0 ? "No shops have listed products yet. If you run a local business, you can start your storefront here." : "Try another search or clear one of the filters."}</p>
-              {allProducts.length === 0 ? <Button asChild className="mt-5"><Link to="/account">Open a shop on Local Loop <ArrowRight aria-hidden="true" /></Link></Button> : <Button variant="outline" className="mt-5" onClick={() => { setSearch(""); setLocality(""); setCategory("all"); setAvailableOnly(false); }}>Clear filters</Button>}
+              {allProducts.length === 0 ? <Button asChild className="mt-5"><Link to="/account">Open a shop on Local Loop <ArrowRight aria-hidden="true" /></Link></Button> : <Button variant="outline" className="mt-5" onClick={() => { setSearchInput(""); setSearch(""); setLocalityInput(""); setLocality(""); setCategory("all"); }}>Clear filters</Button>}
             </div>
           )}
         </section>
